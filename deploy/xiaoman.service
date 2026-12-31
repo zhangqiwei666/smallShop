@@ -1,0 +1,24 @@
+# 小满零售 systemd 服务示例：把服务放在常开的设备（云服务器 / 迷你主机 / 树莓派 / NAS）上
+# 用法：按实际路径修改后复制到 /etc/systemd/system/xiaoman.service，然后：
+#   sudo systemctl daemon-reload && sudo systemctl enable --now xiaoman
+[Unit]
+Description=Xiaoman Retail POS (xiaoman-retail)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/xiaoman-retail
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning server/index.js
+Environment=HOST=0.0.0.0
+Environment=PORT=3000
+# 首次部署可通过环境变量指定初始密码（不设置则使用 README 中的演示密码，登录后请立即修改）
+# Environment=XIAOMAN_ADMIN_PASSWORD=请改成强密码
+# Environment=XIAOMAN_CLERK_PASSWORD=请改成强密码
+# 可选：直接由 Node 提供 HTTPS（手机相机扫码需要 HTTPS；也可以交给 Caddy / Nginx 反向代理）
+# Environment=HTTPS_KEY=/etc/xiaoman/tls/key.pem
+# Environment=HTTPS_CERT=/etc/xiaoman/tls/cert.pem
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

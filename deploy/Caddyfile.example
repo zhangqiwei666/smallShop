@@ -1,0 +1,8 @@
+# Caddy 反向代理示例：给收银系统套上自动 HTTPS 证书（手机相机扫码需要 HTTPS）
+# 把 shop.example.com 换成你的域名并解析到服务器，Caddy 会自动申请 / 续期证书。
+# 使用后手机访问 https://shop.example.com，收款二维码也会自动带上 https 地址。
+shop.example.com {
+	reverse_proxy 127.0.0.1:3000
+}
+
+# 没有域名时可以用 Caddy 的内部证书（需在手机上信任 Caddy 根证书），或改用 Cloudflare Tunnel / Tailscale 等提供 HTTPS 的方式。

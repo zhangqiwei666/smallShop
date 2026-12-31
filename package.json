@@ -1,0 +1,23 @@
+{
+  "name": "xiaoman-retail-pos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "小满零售 · 小卖部收银与零售管理系统（前后端一体，零运行时依赖）",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/index.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch server/index.js",
+    "reset": "node --disable-warning=ExperimentalWarning server/reset.js",
+    "backup": "node --disable-warning=ExperimentalWarning server/backup.js",
+    "test": "node --disable-warning=ExperimentalWarning tests/smoke.mjs",
+    "capture": "node tests/capture.mjs"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "devDependencies": {
+    "@zxing/library": "^0.21.3",
+    "jsqr": "^1.4.0",
+    "playwright-core": "^1.66.1"
+  }
+}
