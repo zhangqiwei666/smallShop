@@ -347,7 +347,7 @@ export function buildReceiptHtml(order) {
   <div class="meta">
     <div class="r-row"><span>单号</span><span>${escapeHtml(order.order_no)}</span></div>
     <div class="r-row"><span>时间</span><span>${escapeHtml(fmtDateTimeFull(order.created_at))}</span></div>
-    <div class="r-row"><span>收银员</span><span>林小满</span></div>
+    <div class="r-row"><span>收银员</span><span>${escapeHtml(order.cashier_name || '林小满')}</span></div>
   </div>
   <div class="dash"></div>
   ${itemsHtml}

@@ -54,8 +54,9 @@ async function request(method, path, body) {
     }
   }
   if (!response.ok) {
-    // 登录态失效：清除本地令牌并通知应用回到登录页（登录/账号接口自身的 401 不触发）
-    if (response.status === 401 && !path.startsWith('/api/auth/') && authToken) {
+    // 登录态失效：清除本地令牌并通知应用回到登录页（登录/账号接口自身的 401 不触发；
+    // 顾客付款页 #/pay/... 的 401 是收款链接无效，不应把同一浏览器上的收银员登录态清掉）
+    if (response.status === 401 && !path.startsWith('/api/auth/') && authToken && !/^#\/pay\//.test(location.hash)) {
       const stale = authToken;
       clearToken();
       window.dispatchEvent(new CustomEvent('xm:unauthorized', { detail: { stale } }));

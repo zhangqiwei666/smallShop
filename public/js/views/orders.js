@@ -157,7 +157,7 @@ export async function render(container, ctx) {
 
         <div class="detail-grid">
           <div><small>订单号</small><span class="num">${escapeHtml(order.order_no)}</span></div>
-          <div><small>收银员</small><span>${escapeHtml(ctx.meta.store.cashier)} · ${escapeHtml(ctx.meta.store.station)}</span></div>
+          <div><small>收银员</small><span>${escapeHtml(order.cashier_name || ctx.meta.store.cashier)} · ${escapeHtml(ctx.meta.store.station)}</span></div>
           <div><small>会员</small><span>${order.member_name ? `${escapeHtml(order.member_name)}${order.member_level ? ` · ${escapeHtml(order.member_level)}` : ''}` : '散客'}</span></div>
           <div><small>支付方式</small><span>${order.pay_mode === 'scan'
             ? `扫码支付（${pay.label}${order.pay_tail ? ` · 付款码尾号 ${escapeHtml(order.pay_tail)}` : order.pay_no ? ` · 收款单 ${escapeHtml(order.pay_no)}` : ''}）`

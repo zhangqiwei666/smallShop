@@ -1026,6 +1026,653 @@ async function groupConsistency(page, state) {
   await page.waitForTimeout(350);
 }
 
+/* ------------------------------------------------------------------ */
+/* 经营看板                                                            */
+/* ------------------------------------------------------------------ */
+async function groupDashboard(page, state) {
+  console.log('\n=== 8. 经营看板 ===');
+  await page.click('.nav__item[data-route="dashboard"]');
+  await page.waitForSelector('.dash .stat-card', { timeout: 8000 });
+  await page.waitForTimeout(400);
+  const dashApi = (await api('/api/dashboard?range=7', { token: state.token })).data;
+  check('看板统计卡 4 张', await page.locator('.dash .stat-card').count() === 4);
+  const revText = (await page.locator('.dash .stat-card').first().locator('.stat-card__value').innerText()).replace(/[^\d.]/g, '');
+  check('今日营业额与接口一致', Math.round(Number(revText) * 100) === dashApi.today.revenue_cents, `${revText} vs ${dashApi.today.revenue_cents}`);
+  check('趋势图使用近 7 天数据', (await page.locator('.chart-panel .panel__sub').innerText()).includes('近 7 天'));
+  check('销售趋势折线图渲染', await page.locator('#sales-chart .chart-line').count() === 1);
+  check('收款构成图例 4 项', await page.locator('.pay-legend__item').count() === 4);
+  const legendSum = dashApi.range.payments.reduce((s, p) => s + p.amount_cents, 0);
+  check('收款构成金额之和等于区间营收', legendSum === dashApi.range.revenue_cents, `${legendSum} vs ${dashApi.range.revenue_cents}`);
+  check('热销商品 TOP 不超过 5 个', await page.locator('.top-list .top-item').count() <= 5);
+  check('库存预警面板展示', await page.locator('.low-list .low-row').count() > 0 || await page.locator('.stock-good').count() === 1);
+  check('最近订单表格有数据', await page.locator('.recent-table tbody tr').count() >= 1);
+
+  // 悬停趋势点
+  const hit = page.locator('#sales-chart .chart-hit').nth(3);
+  await hit.hover({ force: true });
+  await page.waitForTimeout(200);
+  const tip = page.locator('#chart-tooltip');
+  check('趋势图悬停显示提示', await tip.evaluate((el) => el.classList.contains('is-visible')));
+  const tipText = await tip.innerText();
+  check('趋势图提示含日期、金额、订单', /\d{4}-\d{2}-\d{2}/.test(tipText) && tipText.includes('¥') && tipText.includes('笔订单'), tipText.replace(/\n/g, ' | '));
+  await page.mouse.move(10, 10);
+
+  // 切换 30 天
+  await page.click('.chart-panel [data-range="30"]');
+  await page.waitForFunction(() => document.querySelector('.chart-panel .panel__sub')?.textContent.includes('近 30 天'), null, { timeout: 6000 });
+  await page.waitForTimeout(300);
+  check('切换近 30 天生效', (await page.locator('.chart-panel .panel__sub').innerText()).includes('近 30 天') && await page.locator('#sales-chart .chart-hit').count() === 30);
+  const legendPct = await page.locator('.pay-summary').innerText();
+  check('微信+支付宝合计占比展示', legendPct.includes('微信与支付宝合计占比'));
+
+  // 通知铃铛
+  await page.click('#bell-btn');
+  await page.waitForTimeout(200);
+  check('库存预警铃铛弹层打开', await page.locator('#notif-popover.is-open').count() === 1 && (await page.locator('#notif-popover').innerText()).includes('库存预警'));
+  await page.click('#notif-popover [data-go="inventory"]');
+  await page.waitForSelector('#inv-tbody tr', { timeout: 8000 });
+  check('通知弹层跳转库存管理', page.url().includes('#/inventory'));
+
+  // 看板快捷入口跳订单
+  await page.click('.nav__item[data-route="dashboard"]');
+  await page.waitForSelector('.dash', { timeout: 8000 });
+  await page.waitForTimeout(350);
+  await page.click('.recent-panel [data-go="orders"]');
+  await page.waitForSelector('#orders-tbody .order-row', { timeout: 8000 });
+  check('看板“查看全部订单”跳转订单页', page.url().includes('#/orders'));
+}
+
+/* ------------------------------------------------------------------ */
+/* 商品管理                                                            */
+/* ------------------------------------------------------------------ */
+async function groupProducts(page, state) {
+  console.log('\n=== 9. 商品管理 ===');
+  await page.click('.nav__item[data-route="products"]');
+  await page.waitForSelector('#products-tbody tr', { timeout: 8000 });
+  await page.waitForTimeout(350);
+  const initialCount = await page.locator('#products-tbody tr').count();
+  check('商品列表初始 31 行', initialCount === 31, `rows=${initialCount}`);
+  let apiProds = (await api('/api/products', { token: state.token })).data.products;
+  const lowCount = apiProds.filter((p) => p.is_active && p.stock <= p.low_stock).length;
+
+  await page.click('#product-status-tabs [data-pstatus="low"]');
+  await page.waitForTimeout(150);
+  check('商品“库存预警”筛选数量一致', await page.locator('#products-tbody tr').count() === lowCount, `rows=${await page.locator('#products-tbody tr').count()} expect=${lowCount}`);
+  await page.click('#product-status-tabs [data-pstatus="offshelf"]');
+  await page.waitForTimeout(150);
+  check('商品“已下架”筛选为空态', (await page.locator('#products-tbody').innerText()).includes('没有找到符合条件的商品'));
+  await page.click('#products-tbody #products-reset-filter');
+  await page.waitForTimeout(150);
+  check('重置筛选恢复全部', await page.locator('#products-tbody tr').count() === 31);
+
+  await page.selectOption('#product-category-filter', { label: '🥤 饮料' });
+  await page.waitForTimeout(150);
+  const drinkRows = await page.locator('#products-tbody tr').count();
+  check('分类下拉筛选生效', drinkRows === 6, `rows=${drinkRows}`);
+  await page.selectOption('#product-category-filter', 'all');
+  await page.fill('#products-search', '可乐');
+  await page.waitForTimeout(150);
+  check('商品搜索生效', await page.locator('#products-tbody tr').count() >= 1 && await page.locator('#products-tbody tr').count() < 31);
+  await page.fill('#products-search', 'zzzz不存在');
+  await page.waitForTimeout(150);
+  await page.click('#products-reset-filter');
+  await page.waitForTimeout(150);
+  check('商品搜索无结果可重置', await page.locator('#products-tbody tr').count() === 31);
+
+  // 新增：校验
+  await page.click('#add-product-btn');
+  await page.waitForSelector('.product-form-modal');
+  await page.waitForTimeout(200);
+  await page.click('#pf-submit');
+  await page.waitForTimeout(150);
+  check('商品表单：名称必填校验', (await page.locator('#pf-error').innerText()).includes('请输入商品名称'));
+  await page.fill('#pf-name', '测试商品A');
+  await page.fill('#pf-barcode', '123');
+  await page.click('#pf-submit');
+  await page.waitForTimeout(150);
+  check('商品表单：条码格式校验', (await page.locator('#pf-error').innerText()).includes('6-14 位数字'));
+  await page.fill('#pf-barcode', '6990000000011');
+  await page.click('#pf-submit');
+  await page.waitForTimeout(150);
+  check('商品表单：售价必填校验', (await page.locator('#pf-error').innerText()).includes('售价'));
+  await page.fill('#pf-price', '3.50');
+  await page.fill('#pf-cost', '2.00');
+  await page.fill('#pf-stock', '5');
+  await page.fill('#pf-low', '2');
+  await page.fill('#pf-spec', '500ml测试装');
+  await page.click('[data-emoji="🥤"]');
+  await page.click('[data-color="#E8E3FF"]');
+  await page.waitForTimeout(150);
+  check('商品表单：图标与底色选择', (await page.locator('#pf-preview-emoji').innerText()) === '🥤');
+  check('商品表单：毛利预览计算', (await page.locator('#pf-margin').innerText()).includes('42.9%'), await page.locator('#pf-margin').innerText());
+  // 重复条码
+  const dupBarcode = state.products[0].barcode;
+  await page.fill('#pf-barcode', dupBarcode);
+  await page.click('#pf-submit');
+  await page.waitForTimeout(600);
+  check('商品表单：重复条码服务端报错', (await page.locator('#pf-error').innerText()).includes('已绑定其他商品'), await page.locator('#pf-error').innerText());
+  await page.fill('#pf-barcode', '6990000000011');
+  await page.click('#pf-submit');
+  await page.waitForSelector('.product-form-modal', { state: 'detached', timeout: 6000 });
+  await page.waitForTimeout(400);
+  check('新增商品成功并出现在列表', (await page.locator('#products-tbody').innerText()).includes('测试商品A') && await page.locator('#products-tbody tr').count() === 32);
+  let prodsNow = (await api('/api/products', { token: state.token })).data.products;
+  const prodA = prodsNow.find((p) => p.name === '测试商品A');
+  check('新增商品字段落库正确', prodA && prodA.barcode === '6990000000011' && prodA.price_cents === 350 && prodA.cost_cents === 200 && prodA.stock === 5 && prodA.low_stock === 2 && prodA.emoji === '🥤' && prodA.color === '#E8E3FF', JSON.stringify(prodA && { p: prodA.price_cents, c: prodA.cost_cents, s: prodA.stock }));
+  const logsAfterAdd = (await api('/api/inventory/logs?limit=20', { token: state.token })).data.logs;
+  check('新增商品写入期初入库流水', logsAfterAdd.some((l) => l.product_id === prodA.id && l.type === 'init' && l.change_qty === 5));
+
+  // 新增：条码留空自动生成
+  await page.click('#add-product-btn');
+  await page.waitForSelector('.product-form-modal');
+  await page.fill('#pf-name', '测试商品B');
+  await page.fill('#pf-price', '2');
+  await page.fill('#pf-cost', '1');
+  await page.click('#pf-submit');
+  await page.waitForSelector('.product-form-modal', { state: 'detached', timeout: 6000 });
+  await page.waitForTimeout(400);
+  prodsNow = (await api('/api/products', { token: state.token })).data.products;
+  const prodB = prodsNow.find((p) => p.name === '测试商品B');
+  check('条码留空自动生成 13 位 69 开头条码', prodB && /^69\d{11}$/.test(prodB.barcode) && prodB.stock === 0, prodB && prodB.barcode);
+  const logsB = (await api('/api/inventory/logs?limit=30', { token: state.token })).data.logs;
+  check('期初库存为 0 不写期初流水', !logsB.some((l) => l.product_id === prodB.id && l.type === 'init'));
+
+  // 编辑：重复条码 + 改价
+  const rowB = page.locator('#products-tbody tr', { hasText: '测试商品B' });
+  await rowB.locator('[data-edit-product]').click();
+  await page.waitForSelector('.product-form-modal');
+  await page.waitForTimeout(200);
+  check('编辑商品不提供库存输入', await page.locator('#pf-stock').count() === 0 && (await page.locator('.product-form-modal').innerText()).includes('请到「库存管理」调整库存'));
+  await page.fill('#pf-barcode', '6990000000011');
+  await page.click('#pf-submit');
+  await page.waitForTimeout(600);
+  check('编辑商品重复条码被拦截', (await page.locator('#pf-error').innerText()).includes('已绑定其他商品'));
+  // 改 A 价格
+  await page.locator('.product-form-modal [data-form-cancel]').click();
+  await page.waitForTimeout(300);
+  const rowA = page.locator('#products-tbody tr', { hasText: '测试商品A' });
+  await rowA.locator('[data-edit-product]').click();
+  await page.waitForSelector('.product-form-modal');
+  await page.waitForTimeout(200);
+  await page.fill('#pf-name', '测试商品A改');
+  await page.fill('#pf-price', '4.00');
+  await page.click('#pf-submit');
+  await page.waitForSelector('.product-form-modal', { state: 'detached', timeout: 6000 });
+  await page.waitForTimeout(400);
+  const prodsAfterEdit = (await api('/api/products', { token: state.token })).data.products;
+  const prodA2 = prodsAfterEdit.find((p) => p.id === prodA.id);
+  check('编辑商品改价与改名生效且库存不变', prodA2.name === '测试商品A改' && prodA2.price_cents === 400 && prodA2.stock === 5, JSON.stringify({ n: prodA2.name, p: prodA2.price_cents, s: prodA2.stock }));
+
+  // 下架 / 上架
+  await page.locator('#products-tbody tr', { hasText: '测试商品A改' }).locator('[data-toggle-product]').click();
+  await page.waitForSelector('.confirm-modal');
+  check('下架前二次确认', (await page.locator('.confirm-modal').innerText()).includes('下架'));
+  await page.click('.confirm-modal [data-act="ok"]');
+  await page.waitForTimeout(600);
+  const offRow = await page.locator('#products-tbody tr', { hasText: '测试商品A改' }).innerText();
+  check('下架后行内状态为已下架', offRow.includes('已下架'));
+  await page.click('#product-status-tabs [data-pstatus="offshelf"]');
+  await page.waitForTimeout(150);
+  check('已下架筛选包含下架商品', (await page.locator('#products-tbody').innerText()).includes('测试商品A改'));
+  // POS 不再展示
+  await toPos(page);
+  const posCount = await page.locator('#product-grid .product-card').count();
+  check('下架商品不出现在收银台', posCount === 32 && !(await page.locator('#product-grid').innerText()).includes('测试商品A改'), `pos cards=${posCount}`);
+  // 重新上架
+  await page.click('.nav__item[data-route="products"]');
+  await page.waitForSelector('#products-tbody tr', { timeout: 8000 });
+  await page.click('#product-status-tabs [data-pstatus="all"]');
+  await page.waitForTimeout(200);
+  await page.locator('#products-tbody tr', { hasText: '测试商品A改' }).locator('[data-toggle-product]').click();
+  await page.waitForTimeout(650);
+  const onRow = await page.locator('#products-tbody tr', { hasText: '测试商品A改' }).innerText();
+  check('重新上架生效', onRow.includes('在售中'));
+  await toPos(page);
+  check('重新上架后收银台恢复展示', await page.locator('#product-grid .product-card').count() === 33);
+  state.prodAId = prodA.id;
+  state.prodBId = prodB.id;
+}
+
+/* ------------------------------------------------------------------ */
+/* 库存管理                                                            */
+/* ------------------------------------------------------------------ */
+async function groupInventory(page, state) {
+  console.log('\n=== 10. 库存管理 ===');
+  await page.click('.nav__item[data-route="inventory"]');
+  await page.waitForSelector('#inv-tbody tr', { timeout: 8000 });
+  await page.waitForTimeout(400);
+  check('库存概览 4 张统计卡', await page.locator('.inv-stat').count() === 4);
+  const prods = (await api('/api/products', { token: state.token })).data.products;
+  const totalQty = prods.reduce((s, p) => s + p.stock, 0);
+  const statText = await page.locator('#inv-stats').innerText();
+  check('库存总量与接口一致', statText.includes(totalQty.toLocaleString('zh-CN')), `stat=${statText.replace(/\n/g, ' ').slice(0, 80)} total=${totalQty}`);
+  check('库存表行数 = 全部商品数', await page.locator('#inv-tbody tr').count() === prods.length, `${await page.locator('#inv-tbody tr').count()} vs ${prods.length}`);
+  check('库存流水表有记录', await page.locator('#logs-tbody tr').count() > 0);
+
+  const lowCount = prods.filter((p) => p.is_active && p.stock <= p.low_stock).length;
+  const outCount = prods.filter((p) => p.is_active && p.stock === 0).length;
+  await page.click('#inv-filter-tabs [data-itab="low"]');
+  await page.waitForTimeout(150);
+  check('库存预警筛选数量一致', await page.locator('#inv-tbody tr').count() === lowCount, `${await page.locator('#inv-tbody tr').count()} vs ${lowCount}`);
+  await page.click('#inv-filter-tabs [data-itab="out"]');
+  await page.waitForTimeout(150);
+  check('已售罄筛选数量一致', await page.locator('#inv-tbody tr').count() === outCount, `${await page.locator('#inv-tbody tr').count()} vs ${outCount}`);
+  await page.click('#inv-filter-tabs [data-itab="all"]');
+  await page.fill('#inv-search', '测试商品A改');
+  await page.waitForTimeout(180);
+  check('库存搜索生效', await page.locator('#inv-tbody tr').count() === 1);
+  await page.fill('#inv-search', '');
+  await page.waitForTimeout(180);
+
+  const before = (await api('/api/products', { token: state.token })).data.products.find((p) => p.id === state.prodAId);
+  const baseStock = before.stock;
+  const openAdjust = async () => {
+    await page.locator('#inv-tbody tr', { hasText: '测试商品A改' }).locator('[data-adjust]').click();
+    await page.waitForSelector('.adjust-modal');
+    await page.waitForTimeout(220);
+  };
+  // 入库
+  await openAdjust();
+  check('库存调整默认入库类型', await page.locator('.adjust-modal [data-adjust-type="in"].is-active').count() === 1);
+  await page.locator('.adjust-modal [data-qty="5"]').click();
+  await page.waitForTimeout(120);
+  await page.click('.adjust-modal [data-step="1"]');
+  await page.waitForTimeout(100);
+  check('快捷数量与步进按钮', (await page.locator('#adjust-qty').inputValue()) === '6');
+  await page.click('.adjust-modal [data-step="-1"]');
+  await page.waitForTimeout(100);
+  const previewIn = await page.locator('#adjust-preview').innerText();
+  check('入库预览展示前后库存', previewIn.includes(String(baseStock)) && previewIn.includes(String(baseStock + 5)), previewIn.replace(/\n/g, ' '));
+  await page.click('#adjust-submit');
+  await page.waitForSelector('.adjust-modal', { state: 'detached', timeout: 6000 });
+  await page.waitForTimeout(700);
+  const afterIn = (await api('/api/products', { token: state.token })).data.products.find((p) => p.id === state.prodAId);
+  check('入库后库存增加 5', afterIn.stock === baseStock + 5, `${baseStock} -> ${afterIn.stock}`);
+  const logTop = await page.locator('#logs-tbody tr').first().innerText();
+  check('库存流水顶部出现入库记录', logTop.includes('测试商品A改') && logTop.includes('入库') && logTop.includes('手动入库'), logTop.replace(/\s+/g, ' '));
+
+  // 出库
+  await openAdjust();
+  await page.click('.adjust-modal [data-adjust-type="out"]');
+  await page.waitForTimeout(150);
+  check('切换出库后按钮文案更新', (await page.locator('#adjust-submit').innerText()).includes('确认出库'));
+  await page.fill('#adjust-qty', '9999');
+  await page.waitForTimeout(150);
+  check('超量出库禁用提交并提示最大数量', await page.locator('#adjust-submit').isDisabled() && (await page.locator('#adjust-preview').innerText()).includes('库存不足'));
+  await page.fill('#adjust-qty', '2');
+  await page.waitForTimeout(120);
+  await page.fill('#adjust-note', '审计出库');
+  await page.click('#adjust-submit');
+  await page.waitForSelector('.adjust-modal', { state: 'detached', timeout: 6000 });
+  await page.waitForTimeout(700);
+  const afterOut = (await api('/api/products', { token: state.token })).data.products.find((p) => p.id === state.prodAId);
+  check('出库后库存减少 2', afterOut.stock === baseStock + 3, `stock=${afterOut.stock}`);
+  check('出库备注写入流水', (await page.locator('#logs-tbody tr').first().innerText()).includes('审计出库'));
+
+  // 盘点
+  await openAdjust();
+  await page.click('.adjust-modal [data-adjust-type="adjust"]');
+  await page.waitForTimeout(180);
+  check('盘点默认填入当前库存', (await page.locator('#adjust-qty').inputValue()) === String(baseStock + 3));
+  check('盘点数量一致时预览提示无需调整', (await page.locator('#adjust-preview').innerText()).includes('无需调整'));
+  await page.click('#adjust-submit');
+  await page.waitForTimeout(350);
+  check('盘点数量一致时提交被拦截并提示', (await page.locator('#adjust-error').innerText()).includes('无需调整') && await page.locator('.adjust-modal').count() === 1);
+  await page.fill('#adjust-qty', String(baseStock + 7));
+  await page.waitForTimeout(150);
+  await page.click('#adjust-submit');
+  await page.waitForSelector('.adjust-modal', { state: 'detached', timeout: 6000 });
+  await page.waitForTimeout(700);
+  const afterAdj = (await api('/api/products', { token: state.token })).data.products.find((p) => p.id === state.prodAId);
+  check('盘点后库存调整为实际数量', afterAdj.stock === baseStock + 7, `stock=${afterAdj.stock}`);
+  check('盘点流水类型正确', (await page.locator('#logs-tbody').innerText()).includes('盘点'));
+
+  await page.click('#refresh-logs');
+  await page.waitForTimeout(600);
+  check('刷新库存流水按钮可用', (await latestToast(page)).includes('库存流水已刷新'));
+  state.prodAStock = afterAdj.stock;
+}
+
+/* ------------------------------------------------------------------ */
+/* 会员管理                                                            */
+/* ------------------------------------------------------------------ */
+async function groupMembers(page, state) {
+  console.log('\n=== 11. 会员管理 ===');
+  await page.click('.nav__item[data-route="members"]');
+  await page.waitForSelector('.member-card', { timeout: 8000 });
+  await page.waitForTimeout(350);
+  check('会员卡片初始 7 张', await page.locator('.member-card').count() === 7);
+  await page.fill('#member-list-search', '陈阿姨');
+  await page.waitForTimeout(150);
+  check('会员按姓名搜索', await page.locator('.member-card').count() === 1 && (await page.locator('.member-card').innerText()).includes('陈阿姨'));
+  const members0 = (await api('/api/members', { token: state.token })).data.members;
+  const somePhone = members0[0].phone;
+  await page.fill('#member-list-search', somePhone);
+  await page.waitForTimeout(150);
+  check('会员按手机号搜索', await page.locator('.member-card').count() === 1);
+  await page.fill('#member-list-search', '');
+  await page.waitForTimeout(150);
+
+  await page.click('#add-member-btn');
+  await page.waitForSelector('.member-form-modal');
+  await page.waitForTimeout(200);
+  await page.click('#mf-submit');
+  await page.waitForTimeout(150);
+  check('会员表单：姓名必填', (await page.locator('#mf-error').innerText()).includes('请输入会员姓名'));
+  await page.fill('#mf-name', '审计顾客');
+  await page.fill('#mf-phone', '12345');
+  await page.click('#mf-submit');
+  await page.waitForTimeout(150);
+  check('会员表单：手机号格式校验', (await page.locator('#mf-error').innerText()).includes('11 位手机号'));
+  await page.fill('#mf-phone', somePhone);
+  await page.click('#mf-submit');
+  await page.waitForTimeout(600);
+  check('会员表单：重复手机号服务端报错', (await page.locator('#mf-error').innerText()).includes('已注册为会员'), await page.locator('#mf-error').innerText());
+  await page.fill('#mf-phone', '13900009999');
+  await page.click('.member-form-modal [data-level="银卡会员"]');
+  await page.fill('#mf-note', '审计测试会员');
+  await page.waitForTimeout(100);
+  await page.click('#mf-submit');
+  await page.waitForSelector('.member-form-modal', { state: 'detached', timeout: 6000 });
+  await page.waitForTimeout(500);
+  check('新增会员成功，卡片数 8', await page.locator('.member-card').count() === 8);
+  const newCard = page.locator('.member-card', { hasText: '审计顾客' });
+  const newCardText = await newCard.innerText();
+  check('新会员卡片展示等级/折扣/脱敏手机', newCardText.includes('银卡会员') && newCardText.includes('9.5') && newCardText.includes('139****9999') && newCardText.includes('审计测试会员'), newCardText.replace(/\n/g, ' | ').slice(0, 90));
+
+  // 编辑升级
+  await newCard.locator('[data-edit-member]').click();
+  await page.waitForSelector('.member-form-modal');
+  await page.waitForTimeout(200);
+  await page.click('.member-form-modal [data-level="金卡会员"]');
+  await page.click('#mf-submit');
+  await page.waitForSelector('.member-form-modal', { state: 'detached', timeout: 6000 });
+  await page.waitForTimeout(500);
+  const goldCard = await page.locator('.member-card', { hasText: '审计顾客' }).innerText();
+  check('会员升级金卡后折扣更新为 9.2', goldCard.includes('金卡会员') && goldCard.includes('9.2'));
+  const membersNow = (await api('/api/members', { token: state.token })).data.members;
+  const auditMember = membersNow.find((m) => m.phone === '13900009999');
+  check('会员等级与折扣落库', auditMember.level === '金卡会员' && Number(auditMember.discount_rate) === 0.92 && auditMember.note === '审计测试会员');
+  state.auditMemberId = auditMember.id;
+}
+
+/* ------------------------------------------------------------------ */
+/* 账号与改密                                                          */
+/* ------------------------------------------------------------------ */
+async function groupAccount(browser, page, state) {
+  console.log('\n=== 12. 账号与修改密码 ===');
+  await page.click('#topbar-user-btn');
+  await page.waitForSelector('.account-modal');
+  await page.waitForTimeout(200);
+  check('顶栏头像打开账号弹窗', (await page.locator('.account-modal').innerText()).includes('账号与安全'));
+
+  const fillPw = async (cur, next, confirm) => {
+    await page.fill('#pw-current', cur);
+    await page.fill('#pw-new', next);
+    await page.fill('#pw-confirm', confirm);
+    await page.click('#pw-submit');
+    await page.waitForTimeout(650);
+  };
+  await fillPw('wrong-current', 'Audit@2026', 'Audit@2026');
+  check('改密：当前密码错误提示', (await page.locator('#pw-error').innerText()).includes('当前密码不正确'));
+  await fillPw('xiaoman888', '123', '123');
+  check('改密：新密码长度校验', (await page.locator('#pw-error').innerText()).includes('6-32 位'));
+  await fillPw('xiaoman888', 'Audit@2026', 'Audit@2027');
+  check('改密：两次输入不一致校验', (await page.locator('#pw-error').innerText()).includes('不一致'));
+  await fillPw('xiaoman888', 'xiaoman888', 'xiaoman888');
+  check('改密：新旧密码相同校验', (await page.locator('#pw-error').innerText()).includes('不能与当前密码相同'));
+
+  // 第二个设备的会话
+  const token2 = await loginApi('xiaoman', 'xiaoman888');
+  check('（准备）第二设备登录成功', Boolean(token2));
+  await fillPw('xiaoman888', 'Audit@2026', 'Audit@2026');
+  await page.waitForSelector('.account-modal', { state: 'detached', timeout: 6000 });
+  await page.waitForTimeout(350);
+  check('改密成功并关闭弹窗', (await latestToast(page)).includes('密码已更新'));
+  const token2Check = await api('/api/summary', { token: token2 });
+  check('改密后其他设备会话失效（401）', token2Check.status === 401, `status=${token2Check.status}`);
+  // 当前设备仍可用
+  await page.click('.nav__item[data-route="orders"]');
+  await page.waitForSelector('#orders-tbody .order-row', { timeout: 8000 });
+  check('改密后当前设备仍保持登录', page.url().includes('#/orders'));
+
+  // 退出并用旧密码/新密码登录
+  await page.click('#account-btn');
+  await page.waitForSelector('.account-modal');
+  await page.click('#logout-btn');
+  await page.waitForSelector('.confirm-modal');
+  await page.click('.confirm-modal [data-act="ok"]');
+  await page.waitForSelector('.loginpage', { timeout: 8000 });
+  await page.fill('#login-username', 'xiaoman');
+  await page.fill('#login-password', 'xiaoman888');
+  await page.click('#login-submit');
+  await page.waitForSelector('#login-error:not([hidden])');
+  check('旧密码登录失败', (await page.locator('#login-error').innerText()).includes('账号或密码不正确'));
+  await page.fill('#login-password', 'Audit@2026');
+  await page.click('#login-submit');
+  await page.waitForSelector('.pos', { timeout: 10000 });
+  check('新密码登录成功', page.url().includes('#/pos'));
+
+  // 通过接口恢复原密码（页面会话将被踢出，随后重新登录）
+  const tokenNew = await loginApi('xiaoman', 'Audit@2026');
+  const restore = await api('/api/auth/password', { method: 'POST', token: tokenNew, body: { current_password: 'Audit@2026', new_password: 'xiaoman888' } });
+  check('（恢复）密码还原成功', restore.status === 200);
+  // 页面旧会话已被踢出：下一次请求应回到登录页
+  await page.click('.nav__item[data-route="orders"]');
+  await page.waitForSelector('.loginpage', { timeout: 8000 });
+  check('被其他设备改密踢出后自动回登录页', page.url().includes('#/login'));
+  await page.click('[data-fill-user="xiaoman"]');
+  await page.click('#login-submit');
+  await page.waitForSelector('.pos', { timeout: 10000 });
+  await page.waitForTimeout(400);
+  state.token = await loginApi('xiaoman', 'xiaoman888');
+  check('原密码恢复后可正常登录', state.token.length === 64);
+}
+
+/* ------------------------------------------------------------------ */
+/* 收银台：搜索回车 + 相机扫商品条码                                   */
+/* ------------------------------------------------------------------ */
+async function groupDesktopCamera(page, state) {
+  console.log('\n=== 13. 搜索回车与桌面相机扫描商品 ===');
+  await toPos(page);
+  const prods = await fetchProducts(state.token);
+  const p = prods.find((x) => x.stock >= 2);
+  // 搜索框输入条码回车
+  await page.fill('#pos-search', p.barcode);
+  await page.waitForTimeout(150);
+  await page.locator('#pos-search').press('Enter');
+  await page.waitForTimeout(450);
+  check('搜索框输入条码回车自动加购', await page.locator('#cart-items .cart-item').count() === 1 && (await page.locator('#pos-search').inputValue()) === '');
+  await page.click('#clear-cart');
+  await page.waitForSelector('.confirm-modal');
+  await page.click('.confirm-modal [data-act="ok"]');
+  await page.waitForTimeout(200);
+  // 搜索名称回车加入首个
+  await page.fill('#pos-search', '可乐');
+  await page.waitForTimeout(150);
+  await page.locator('#pos-search').press('Enter');
+  await page.waitForTimeout(450);
+  check('搜索框输入名称回车加入首个可售商品', await page.locator('#cart-items .cart-item').count() === 1);
+  await page.click('#clear-cart');
+  await page.waitForSelector('.confirm-modal');
+  await page.click('.confirm-modal [data-act="ok"]');
+  await page.waitForTimeout(200);
+
+  // 相机扫描商品条码
+  await installMockCamera(page, p.barcode);
+  await page.click('#camera-scan-btn');
+  await page.waitForSelector('.camera-modal', { timeout: 6000 });
+  await page.waitForFunction(() => !document.querySelector('.camera-modal') && document.querySelectorAll('#cart-items .cart-item').length === 1, null, { timeout: 15000 });
+  await page.waitForTimeout(200);
+  const flash = await page.locator('#scan-flash').innerText();
+  check('相机扫描商品条码成功加购', flash.includes(p.name) && flash.includes('相机扫码'), flash.replace(/\n/g, ' | '));
+  check('相机扫码后自动关闭并释放视频轨道', await page.locator('.camera-modal').count() === 0 && await page.evaluate(() => window.__lastStream && window.__lastStream.getTracks().every((t) => t.readyState === 'ended')) === true);
+
+  // 相机权限被拒绝
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+      configurable: true,
+      value: async () => { throw new DOMException('denied', 'NotAllowedError'); },
+    });
+  });
+  await page.click('#camera-scan-btn');
+  await page.waitForSelector('.camera-modal', { timeout: 6000 });
+  await page.waitForSelector('#cam-state:not([hidden])', { timeout: 6000 });
+  const camState = await page.locator('#cam-state').innerText();
+  check('相机权限被拒给出中文指引', camState.includes('未获得相机权限'), camState.replace(/\n/g, ' | '));
+  await closeModalByClass(page, 'camera-modal');
+  await page.click('#clear-cart');
+  await page.waitForSelector('.confirm-modal');
+  await page.click('.confirm-modal [data-act="ok"]');
+  await page.waitForTimeout(200);
+}
+
+/* ------------------------------------------------------------------ */
+/* 移动端 390×844 完整流程                                              */
+/* ------------------------------------------------------------------ */
+async function groupMobile(browser, state) {
+  console.log('\n=== 14. 移动端（390×844）完整流程 ===');
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const m = await ctx.newPage();
+  watch(m, 'mobile');
+  await m.goto(`${BASE}/#/pos`, { waitUntil: 'networkidle' });
+  await m.waitForSelector('.loginpage', { timeout: 8000 });
+  check('移动端未登录跳转登录', m.url().includes('#/login'));
+  await m.screenshot({ path: path.join(TMP, 'mobile-login.png') });
+  await m.tap('[data-fill-user="xiaoman"]');
+  await m.tap('#login-submit');
+  await m.waitForSelector('.pos', { timeout: 10000 });
+  await m.waitForTimeout(600);
+  const overflowHome = await m.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  check('移动端收银台无横向溢出', overflowHome <= 1, `overflow=${overflowHome}`);
+  check('移动端底部导航可见', await m.locator('.nav__item[data-route="pos"]').isVisible() && (await m.locator('.sidebar').boundingBox()).y > 600);
+  check('移动端初始底部购物车条隐藏', await m.locator('#cart-mobile-bar').isHidden());
+
+  // 加购 → 底部条 → 打开购物车弹层
+  await m.locator('#product-grid .product-card:not([disabled])').first().tap();
+  await m.waitForTimeout(300);
+  check('移动端加购后底部购物车条出现', await m.locator('#cart-mobile-bar').isVisible());
+  await m.tap('#cart-mobile-bar');
+  await m.waitForTimeout(500);
+  check('移动端购物车弹层打开', await m.locator('#cart-panel.is-open').count() === 1);
+  const btnCover = await m.evaluate(() => {
+    const btn = document.getElementById('checkout-btn');
+    const r = btn.getBoundingClientRect();
+    const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return { covered: !(at && btn.contains(at)), top: Math.round(r.top), bottom: Math.round(r.bottom), vh: innerHeight };
+  });
+  check('移动端立即收款按钮未被遮挡且可见', btnCover.covered === false && btnCover.bottom <= btnCover.vh, JSON.stringify(btnCover));
+  await m.screenshot({ path: path.join(TMP, 'mobile-cart.png') });
+
+  await m.tap('#checkout-btn');
+  await m.waitForSelector('.checkout-modal', { timeout: 5000 });
+  await m.waitForTimeout(450);
+  const boxCheckout = await m.locator('.checkout-modal').boundingBox();
+  check('移动端结算弹窗不超出视口宽度', boxCheckout && boxCheckout.x >= -1 && boxCheckout.x + boxCheckout.width <= 391, JSON.stringify(boxCheckout));
+  await m.screenshot({ path: path.join(TMP, 'mobile-scan-code.png') });
+  await m.tap('[data-scan-mode="qr"]');
+  await m.waitForSelector('#scan-qr-code svg', { timeout: 8000 });
+  await m.waitForTimeout(500);
+  const qrBoxM = await m.locator('#scan-qr-code svg').boundingBox();
+  const qrNoM = (await m.locator('.scan-qr__no').innerText()).trim();
+  check('移动端收款二维码渲染且不越界', qrBoxM && qrBoxM.width > 100 && qrBoxM.x >= 0 && qrBoxM.x + qrBoxM.width <= 390, JSON.stringify(qrBoxM));
+  const overflowQr = await m.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  check('移动端收款码界面无横向溢出', overflowQr <= 1, `overflow=${overflowQr}`);
+  await m.screenshot({ path: path.join(TMP, 'mobile-scan-qr.png') });
+  // 切换现金并用快捷金额结算
+  await m.tap('.pay-option[data-pay="cash"]');
+  await m.waitForTimeout(500);
+  const pM = (await api(`/api/payments/${qrNoM}`, { token: state.token })).data.payment;
+  check('移动端切换现金后原收款单取消', pM.status === 'cancelled', pM.status);
+  await m.locator('.quick-cash__chip', { hasText: '刚好' }).tap();
+  await m.waitForTimeout(200);
+  await m.tap('#confirm-pay');
+  await m.waitForSelector('.success-modal', { timeout: 9000 });
+  await m.waitForTimeout(350);
+  const okM = await m.locator('.success-modal').innerText();
+  check('移动端现金收款成功', okM.includes('收款成功') && okM.includes('现金') && /XS\d{8}-\d{4}/.test(okM), okM.split('\n').slice(0, 3).join(' / '));
+  const boxOk = await m.locator('.success-modal').boundingBox();
+  check('移动端成功弹窗在视口内', boxOk && boxOk.x >= -1 && boxOk.width <= 391 && boxOk.y >= -1 && boxOk.height <= 845, JSON.stringify(boxOk));
+  await m.screenshot({ path: path.join(TMP, 'mobile-success.png') });
+  await m.tap('#next-order-btn');
+  await m.waitForTimeout(450);
+
+  // 移动端相机扫描商品条码
+  const prods = await fetchProducts(state.token);
+  const p = prods.find((x) => x.stock >= 2);
+  const mockM = await installMockCamera(m, p.barcode);
+  check('移动端注入模拟相机', mockM === 'ok');
+  await m.tap('#camera-scan-btn');
+  await m.waitForSelector('.camera-modal', { timeout: 6000 });
+  await m.waitForFunction(() => !document.querySelector('.camera-modal') && !document.getElementById('cart-mobile-bar').hidden, null, { timeout: 15000 });
+  await m.waitForTimeout(250);
+  const flashM = await m.locator('#scan-flash').innerText();
+  check('移动端相机扫描商品条码加购', flashM.includes(p.name) && flashM.includes('相机扫码'), flashM.replace(/\n/g, ' | '));
+  check('移动端相机扫码后释放轨道', await m.evaluate(() => window.__lastStream && window.__lastStream.getTracks().every((t) => t.readyState === 'ended')) === true);
+  await m.screenshot({ path: path.join(TMP, 'mobile-scan-flash.png') });
+  // 清空购物车（刷新 + 本地清空）
+  await m.evaluate(() => localStorage.removeItem('xiaoman_cart_v1'));
+  await m.reload({ waitUntil: 'networkidle' });
+  await m.waitForSelector('.pos', { timeout: 8000 });
+  await m.waitForTimeout(500);
+
+  // 移动端相机扫描付款码
+  await m.locator('#product-grid .product-card:not([disabled])').first().tap();
+  await m.waitForTimeout(300);
+  await m.tap('#cart-mobile-bar');
+  await m.waitForTimeout(450);
+  await m.tap('#checkout-btn');
+  await m.waitForSelector('.checkout-modal', { timeout: 5000 });
+  await m.waitForTimeout(350);
+  await installMockCamera(m, '286666555544443333');
+  await m.tap('#scan-pay-camera');
+  await m.waitForSelector('.camera-modal', { timeout: 6000 });
+  await m.waitForSelector('.success-modal', { timeout: 15000 });
+  await m.waitForTimeout(300);
+  const okM2 = await m.locator('.success-modal').innerText();
+  check('移动端相机扫描付款码收款成功', okM2.includes('扫码支付 · 支付宝') && okM2.includes('尾号 3333'), okM2.split('\n').slice(0, 4).join(' / '));
+  await m.tap('#next-order-btn');
+  await m.waitForTimeout(450);
+
+  // 移动端其他页面
+  await m.tap('.nav__item[data-route="dashboard"]');
+  await m.waitForSelector('.dash .stat-card', { timeout: 8000 });
+  await m.waitForTimeout(450);
+  const overflowDash = await m.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  check('移动端看板无横向溢出', overflowDash <= 1, `overflow=${overflowDash}`);
+  await m.screenshot({ path: path.join(TMP, 'mobile-dashboard.png') });
+  await m.tap('.nav__item[data-route="orders"]');
+  await m.waitForSelector('#orders-tbody .order-row', { timeout: 8000 });
+  check('移动端订单列表可访问', await m.locator('#orders-tbody .order-row').count() > 0);
+  await m.locator('#orders-tbody .order-row [data-order-id]').first().tap();
+  await m.waitForSelector('.order-detail-modal');
+  await m.waitForTimeout(300);
+  const boxDetail = await m.locator('.order-detail-modal').boundingBox();
+  check('移动端订单详情弹窗不超出视口', boxDetail && boxDetail.x >= -1 && boxDetail.width <= 391, JSON.stringify(boxDetail));
+  await m.locator('.order-detail-modal .modal__close').tap();
+  await m.waitForTimeout(300);
+  await m.tap('.nav__item[data-route="inventory"]');
+  await m.waitForSelector('#inv-tbody tr', { timeout: 8000 });
+  await m.tap('.nav__item[data-route="members"]');
+  await m.waitForSelector('.member-card', { timeout: 8000 });
+  check('移动端库存/会员页可访问', true);
+  await m.tap('.nav__item[data-route="pos"]');
+  await m.waitForSelector('.pos', { timeout: 8000 });
+  await m.waitForTimeout(350);
+  // 移动端账号入口
+  check('移动端顶栏显示账号按钮', await m.locator('#topbar-user-btn').isVisible());
+  if (await m.locator('#topbar-user-btn').isVisible()) {
+    await m.tap('#topbar-user-btn');
+    await m.waitForSelector('.account-modal');
+    await m.waitForTimeout(250);
+    const accBox = await m.locator('.account-modal').boundingBox();
+    check('移动端账号弹窗可用', accBox && accBox.x >= -1 && accBox.width <= 391);
+    await m.locator('.account-modal .modal__close').tap();
+    await m.waitForTimeout(250);
+  }
+  await ctx.close();
+}
+
 async function main() {
   await startServer();
   const token = await loginApi('xiaoman', 'xiaoman888');
@@ -1042,6 +1689,17 @@ async function main() {
     await groupScanPay(browser, page, state);
     await groupOtherPayments(page, state);
     await groupConsistency(page, state);
+    console.log('\n--- 修复后重跑：— 一致性场景已在上方验证 ---');
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForSelector('.pos', { timeout: 8000 });
+    await page.waitForTimeout(350);
+    await groupDashboard(page, state);
+    await groupProducts(page, state);
+    await groupInventory(page, state);
+    await groupMembers(page, state);
+    await groupAccount(browser, page, state);
+    await groupDesktopCamera(page, state);
+    await groupMobile(browser, state);
   } catch (err) {
     check('脚本异常中断', false, err.stack || String(err));
   } finally {
@@ -1055,4 +1713,9 @@ async function main() {
       console.log('失败项：');
       failed.forEach((f) => console.log(' -', f.name, f.extra || ''));
     }
-    try { fs.rmSync(TMP, { recursive: true, 
+    try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+    process.exit(failed.length ? 1 : 0);
+  }
+}
+
+main();

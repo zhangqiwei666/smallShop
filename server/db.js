@@ -63,6 +63,7 @@ function initSchema(db) {
       order_no TEXT NOT NULL UNIQUE,
       member_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
       member_name TEXT NOT NULL DEFAULT '',
+      cashier_name TEXT NOT NULL DEFAULT '',
       subtotal_cents INTEGER NOT NULL,
       discount_cents INTEGER NOT NULL DEFAULT 0,
       total_cents INTEGER NOT NULL,
@@ -168,6 +169,7 @@ function initSchema(db) {
   `);
 
   // 旧版本数据库平滑升级：补齐扫码支付相关字段
+  ensureColumn(db, 'orders', 'cashier_name', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'orders', 'pay_mode', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'orders', 'pay_channel', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'orders', 'pay_no', "TEXT NOT NULL DEFAULT ''");

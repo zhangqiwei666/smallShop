@@ -1942,4 +1942,30 @@ export async function render(container, ctx) {
   document.addEventListener('keydown', handleGlobalKeydown);
   document.addEventListener('keydown', handleScannerKeydown);
 
-  /* ---------------- 初始化 -------
+  /* ---------------- 初始化 ---------------- */
+  reconcileCart({ notify: true });
+  renderCategories();
+  renderProductGrid();
+  renderMemberBar();
+  renderCart();
+  updateHoldBadge();
+  if (window.innerWidth > 900) {
+    setTimeout(() => searchInput.focus({ preventScroll: true }), 80);
+  }
+
+  return function cleanup() {
+    container.removeEventListener('click', handleClick);
+    container.removeEventListener('input', handleInput);
+    container.removeEventListener('keydown', handleSearchKeydown);
+    document.removeEventListener('keydown', handleGlobalKeydown);
+    document.removeEventListener('keydown', handleScannerKeydown);
+    if (scanFlashHideTimer) {
+      clearTimeout(scanFlashHideTimer);
+      scanFlashHideTimer = null;
+    }
+    if (audioCtx) {
+      try { audioCtx.close(); } catch (err) { /* ignore */ }
+      audioCtx = null;
+    }
+  };
+}

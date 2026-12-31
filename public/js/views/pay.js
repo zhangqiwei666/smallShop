@@ -23,7 +23,7 @@ export async function render(container, ctx) {
   let deadline = 0;
   let pollTimer = null;
   let tickTimer = null;
-  let pollCount = 0;
+  let refreshing = false;
   let disposed = false;
 
   container.innerHTML = `<div class="paypage" id="paypage"></div>`;
@@ -211,9 +211,10 @@ export async function render(container, ctx) {
   }
 
   async function refreshStatus() {
-    if (disposed) return;
-    if (pollCount > 80) { clearTimers(); return; }
-    pollCount += 1;
+    // 定时轮询与倒计时归零都会触发刷新，避免并发重复请求；
+    // 轮询不设次数上限：收款单过期/取消/完成时服务端状态会自动让计时器停止
+    if (disposed || refreshing) return;
+    refreshing = true;
     try {
       const res = await api.get(`/api/payments/${encodeURIComponent(payNo)}${keyQuery}`);
       if (disposed) return;
@@ -233,6 +234,8 @@ export async function render(container, ctx) {
         loadError = '收款单不存在或已失效，请让收银员重新生成收款码。';
         paint();
       }
+    } finally {
+      refreshing = false;
     }
   }
 
@@ -276,7 +279,6 @@ export async function render(container, ctx) {
       return;
     }
     if (event.target.closest('[data-pay-reload]')) {
-      pollCount = 0;
       payment = null;
       loadError = '';
       root.innerHTML = `

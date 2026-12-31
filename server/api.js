@@ -735,7 +735,12 @@ function createApi(db) {
       if (row.status === 'pending' || row.status === 'expired') {
         db.prepare("UPDATE payments SET status = 'cancelled' WHERE id = ? AND status IN ('pending', 'expired')").run(row.id);
       } else if (row.status !== 'cancelled') {
-        throw new HttpError(409, row.status === 'consumed' ? '该收款单已完成收款，无法取消' : '收款单已支付，无法取消');
+        const blocked = row.status === 'consumed'
+          ? '该收款单已完成收款，无法取消'
+          : row.status === 'refunded'
+            ? '该收款单已退款，无法取消'
+            : '收款单已支付，无法取消';
+        throw new HttpError(409, blocked);
       }
       return sendJson(res, 200, { payment: paymentPayload(getPaymentRow(row.pay_no), req) });
     }
@@ -807,6 +812,7 @@ function createApi(db) {
           if (qrPayment.status === 'pending') throw new HttpError(409, '尚未收到顾客付款，请等待支付完成');
           if (qrPayment.status === 'expired') throw new HttpError(409, '收款码已过期，请刷新后重试');
           if (qrPayment.status === 'cancelled') throw new HttpError(409, '该收款码已取消，请重新发起收款');
+          if (qrPayment.status === 'refunded') throw new HttpError(409, '该笔收款已退款，请重新发起收款');
           if (qrPayment.status !== 'paid') throw new HttpError(409, '该笔收款已使用，请勿重复提交');
           if (qrPayment.amount_cents !== total) {
             throw new HttpError(409, `实付金额 ¥${(qrPayment.amount_cents / 100).toFixed(2)} 与本单应收 ¥${(total / 100).toFixed(2)} 不一致，请重新发起收款`);
@@ -842,13 +848,14 @@ function createApi(db) {
       let orderNo;
       try {
         orderNo = `${prefix}${nextDailyNo('orders', 'order_no', prefix, 4)}`;
+        const cashierName = cleanText(auth && auth.user ? auth.user.name : '', 20);
         const info = db.prepare(`
-          INSERT INTO orders (order_no, member_id, member_name, subtotal_cents, discount_cents, total_cents, cost_cents,
+          INSERT INTO orders (order_no, member_id, member_name, cashier_name, subtotal_cents, discount_cents, total_cents, cost_cents,
                               payment_method, pay_mode, pay_channel, pay_no, pay_tail, received_cents, change_cents,
                               points_earned, status, note, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?)
         `).run(
-          orderNo, member ? member.id : null, member ? member.name : '', subtotal, discount, total, cost,
+          orderNo, member ? member.id : null, member ? member.name : '', cashierName, subtotal, discount, total, cost,
           finalMethod, payMode, payMode ? payChannel : '', payNo, payTail, received, change,
           pointsEarned, cleanText(body.note, 100), nowStamp
         );
@@ -925,6 +932,8 @@ function createApi(db) {
       db.exec('BEGIN IMMEDIATE');
       try {
         db.prepare("UPDATE orders SET status = 'refunded', refunded_at = ? WHERE id = ?").run(nowStamp, id);
+        // 扫码支付的订单同步把收款单置为已退回，顾客付款页会显示「该笔收款已退回」且不可再次核销
+        db.prepare("UPDATE payments SET status = 'refunded' WHERE order_id = ? AND status = 'consumed'").run(id);
         const updateStock = db.prepare('UPDATE products SET stock = stock + ?, updated_at = ? WHERE id = ?');
         const insertLog = db.prepare(`
           INSERT INTO inventory_logs (product_id, product_name, type, change_qty, before_qty, after_qty, note, order_no, created_at)

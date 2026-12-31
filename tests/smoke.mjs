@@ -523,6 +523,7 @@ try {
     expect(orderA.received_cents === 2000 && orderA.change_cents === 1172, '实收 2000 / 找零 1172');
     expect(orderA.points_earned === 8, `积分应为 floor(828/100)=8，实际 ${orderA.points_earned}`);
     expect(orderA.status === 'completed' && orderA.member_name === '测试会员', '订单状态与会员名应正确');
+    expect(orderA.cashier_name === '林小满', `订单应记录收银员姓名，实际 ${orderA.cashier_name}`);
     expect(orderA.items.length === 2, '订单应包含 2 行商品');
     const line = orderA.items.find((it) => it.product_id === testProduct.id);
     expect(line.qty === 2 && line.unit_price_cents === 350 && line.line_total_cents === 700, '商品行金额应为 350×2=700');
@@ -839,6 +840,8 @@ try {
     expectStatus(refund, 200, '退款');
     const back = (await request('/api/products')).data.products.find((p) => p.id === PRODUCT1_ID);
     expect(back.stock === 46, `退款后库存应回到 46，实际 ${back.stock}`);
+    const refundedPay = await request(`/api/payments/${order.pay_no}`);
+    expect(refundedPay.data.payment.status === 'refunded', `退款后收款单应标记为已退回，实际 ${refundedPay.data.payment.status}`);
   });
 
   await test('被扫：28 开头付款码识别为支付宝', async () => {
@@ -955,13 +958,23 @@ try {
     expectStatus(reuse, 409, '重复核销');
     expect(reuse.data.error.includes('已使用'), '错误信息应提示收款已使用');
 
-    // 收尾：退款并核对库存、会员复原
+    // 收尾：退款并核对库存、会员与收款单状态复原
     expectStatus(await request(`/api/orders/${order.id}/refund`, { method: 'POST' }), 200, '退款');
     const products = (await request('/api/products')).data.products;
     expect(products.find((p) => p.id === testProduct.id).stock === 7, '测试商品库存应复原为 7');
     expect(products.find((p) => p.id === PRODUCT1_ID).stock === 46, '农夫山泉库存应复原为 46');
     const memberBack = (await request(`/api/members?q=${MEMBER_PHONE}`)).data.members[0];
     expect(memberBack.points === 0 && memberBack.visits === 0 && memberBack.total_spent_cents === 0, '退款后会员积分应回退');
+    const refundedPay = await request(`/api/payments/${pay.pay_no}`);
+    expect(refundedPay.data.payment.status === 'refunded', `订单退款后收款单应标记为已退回，实际 ${refundedPay.data.payment.status}`);
+    const reuseRefunded = await request('/api/orders', {
+      method: 'POST',
+      body: { items: [{ product_id: PRODUCT1_ID, qty: 2 }], payment_method: 'scan', pay_no: pay.pay_no },
+    });
+    expectStatus(reuseRefunded, 409, '已退款收款单不可再次核销');
+    expect(reuseRefunded.data.error.includes('已退款'), `错误信息应提示已退款，实际 ${reuseRefunded.data.error}`);
+    const cancelRefunded = await request(`/api/payments/${pay.pay_no}/cancel`, { method: 'POST' });
+    expectStatus(cancelRefunded, 409, '已退款收款单不可取消');
   });
 
   await test('顾客付款页：凭链接密钥可免登录查询与确认，无密钥或错误密钥被拒绝', async () => {
@@ -997,7 +1010,7 @@ try {
     expect(p1.stock === 46, `退款后库存应复原为 46，实际 ${p1.stock}`);
 
     const afterPaid = await request(`/api/payments/${pay.pay_no}?k=${secret}`, { noAuth: true });
-    expect(afterPaid.data.payment.status === 'consumed', '核销后状态应为 consumed');
+    expect(afterPaid.data.payment.status === 'refunded', `订单退款后收款单应标记为 refunded，实际 ${afterPaid.data.payment.status}`);
 
     const another = await request('/api/payments', { method: 'POST', body: { amount_cents: 300 } });
     expectStatus(await request(`/api/payments/${another.data.payment.pay_no}/cancel`, { method: 'POST' }), 200, '已登录取消收款单');
@@ -1136,6 +1149,31 @@ try {
     let tooLong = false;
     try { encodeQr('E'.repeat(107)); } catch (err) { tooLong = true; }
     expect(tooLong, '超出容量（>106 字节）应抛出明确错误');
+  });
+
+  group('十三、收银员归属与退款联动');
+
+  await test('店员下单记录实际收银员，退款后库存复原', async () => {
+    const login = await request('/api/auth/login', { method: 'POST', body: { username: 'clerk', password: 'clerk888' }, noAuth: true });
+    expectStatus(login, 200, '店员登录');
+    const saved = authToken;
+    authToken = login.data.token;
+    try {
+      const res = await request('/api/orders', {
+        method: 'POST',
+        body: { items: [{ product_id: 1, qty: 1 }], payment_method: 'cash' },
+      });
+      expectStatus(res, 201, '店员现金下单');
+      const order = res.data.order;
+      expect(order.cashier_name === '周小满', `收银员应为当前登录店员「周小满」，实际 ${order.cashier_name}`);
+      const detail = await request(`/api/orders/${order.id}`);
+      expect(detail.data.order.cashier_name === '周小满', '订单详情应返回收银员姓名');
+      expectStatus(await request(`/api/orders/${order.id}/refund`, { method: 'POST', body: {} }), 200, '退款复原');
+      const p1 = (await request('/api/products')).data.products.find((p) => p.id === 1);
+      expect(p1.stock === 46, `退款后农夫山泉库存应复原为 46，实际 ${p1.stock}`);
+    } finally {
+      authToken = saved;
+    }
   });
 
 } catch (err) {
